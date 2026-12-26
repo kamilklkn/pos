@@ -326,6 +326,27 @@ class EstPostTest extends TestCase
         //$this->assertEquals([], $actualData);
     }
 
+    public function testCancelReturnsResponse()
+    {
+        $pos = $this->getMockBuilder(EstPos::class)
+            ->setConstructorArgs([$this->config['banks'][$this->account->getBank()], $this->account, []])
+            ->onlyMethods(['send'])
+            ->getMock();
+        $pos->method('send')->willReturnCallback(function () use ($pos) {
+            $data = new \ReflectionProperty(EstPos::class, 'data');
+            $data->setAccessible(true);
+            $data->setValue($pos, (object) ['OrderId' => '2020110828BC', 'ProcReturnCode' => '00']);
+
+            return $pos;
+        });
+
+        $pos->prepare(['id' => '2020110828BC'], AbstractGateway::TX_CANCEL);
+        $pos->cancel();
+
+        $this->assertTrue($pos->isSuccess());
+        $this->assertSame('2020110828BC', $pos->getResponse()->order_id);
+    }
+
     public function testCreateRefundXML()
     {
         $order = [

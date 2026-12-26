@@ -602,6 +602,40 @@ class GarantiPos extends AbstractGateway
     }
 
     /**
+     * Check 3D Hash
+     * verifies that the 3D response was created by the bank and was not modified on the way.
+     * The bank lists the signed fields in hashparams.
+     *
+     * @param array $data
+     *
+     * @return bool
+     */
+    public function check3DHash($data)
+    {
+        if (empty($data['hash']) || empty($data['hashparams'])) {
+            return false;
+        }
+
+        $hashParams = explode(':', $data['hashparams']);
+
+        // hashparams itself comes with the request, fields that decide the payment result must be signed
+        if (array_diff(['oid', 'procreturncode', 'mdstatus'], $hashParams)) {
+            return false;
+        }
+
+        $paramsVal = '';
+        foreach ($hashParams as $param) {
+            if ('' !== $param && isset($data[$param])) {
+                $paramsVal .= $data[$param];
+            }
+        }
+
+        $hash = base64_encode(sha1($paramsVal.$this->account->getStoreKey(), true));
+
+        return hash_equals($hash, (string) $data['hash']);
+    }
+
+    /**
      * Amount Formatter
      * converts 100 to 10000, or 10.01 to 1001
      * @param double $amount
@@ -610,7 +644,7 @@ class GarantiPos extends AbstractGateway
      */
     public static function amountFormat($amount): int
     {
-        return round($amount, 2) * 100;
+        return (int) round(round($amount, 2) * 100);
     }
 
     /**
@@ -694,56 +728,61 @@ class GarantiPos extends AbstractGateway
      */
     protected function map3DPayResponseData($raw3DAuthResponseData)
     {
+        $raw = $raw3DAuthResponseData;
+        // fields that do not apply to the transaction may be missing in the response
+        $get = static function (string $key) use ($raw) {
+            return isset($raw[$key]) ? (string) $raw[$key] : null;
+        };
+
         $status = 'declined';
         $response = 'Declined';
-        $procReturnCode = $raw3DAuthResponseData['procreturncode'];
-
         $transactionSecurity = 'MPI fallback';
-        if (in_array($raw3DAuthResponseData['mdstatus'], [1, 2, 3, 4])) {
-            if ($raw3DAuthResponseData['mdstatus'] == '1') {
-                $transactionSecurity = 'Full 3D Secure';
-            } elseif (in_array($raw3DAuthResponseData['mdstatus'], [2, 3, 4])) {
-                $transactionSecurity = 'Half 3D Secure';
-            }
+        $procReturnCode = $get('procreturncode');
+        $mdStatus = $get('mdstatus');
 
+        if ('00' === $procReturnCode
+            && in_array($mdStatus, ['1', '2', '3', '4'], true)
+            && $get('oid') === (string) $this->order->id
+            && $this->check3DHash($raw)
+        ) {
             $status = 'approved';
             $response = 'Approved';
+            $transactionSecurity = '1' === $mdStatus ? 'Full 3D Secure' : 'Half 3D Secure';
         }
 
-        $this->response = (object) [
-            'id'                   => (string) $raw3DAuthResponseData['authcode'],
-            'order_id'             => (string) $raw3DAuthResponseData['oid'],
-            'trans_id'             => (string) $raw3DAuthResponseData['transid'],
-            'auth_code'            => (string) $raw3DAuthResponseData['authcode'],
-            'host_ref_num'         => (string) $raw3DAuthResponseData['hostrefnum'],
+        return (object) [
+            'id'                   => $get('authcode'),
+            'order_id'             => $get('oid'),
+            'trans_id'             => $get('transid'),
+            'auth_code'            => $get('authcode'),
+            'host_ref_num'         => $get('hostrefnum'),
             'response'             => $response,
             'transaction_type'     => $this->type,
             'transaction'          => $this->type,
             'transaction_security' => $transactionSecurity,
             'proc_return_code'     => $procReturnCode,
             'code'                 => $procReturnCode,
-            'md_status'            => $raw3DAuthResponseData['mdStatus'],
+            'md_status'            => $mdStatus,
             'status'               => $status,
-            'status_detail'        => isset($this->codes[$raw3DAuthResponseData['ProcReturnCode']]) ? (string) $raw3DAuthResponseData['ProcReturnCode'] : null,
-            'hash'                 => (string) $raw3DAuthResponseData['secure3dhash'],
-            'rand'                 => (string) $raw3DAuthResponseData['rnd'],
-            'hash_params'          => (string) $raw3DAuthResponseData['hashparams'],
-            'hash_params_val'      => (string) $raw3DAuthResponseData['hashparamsval'],
-            'masked_number'        => (string) $raw3DAuthResponseData['MaskedPan'],
-            'amount'               => (string) $raw3DAuthResponseData['txnamount'],
-            'currency'             => (string) $raw3DAuthResponseData['txncurrencycode'],
-            'tx_status'            => (string) $raw3DAuthResponseData['txnstatus'],
-            'eci'                  => (string) $raw3DAuthResponseData['eci'],
-            'cavv'                 => (string) $raw3DAuthResponseData['cavv'],
-            'xid'                  => (string) $raw3DAuthResponseData['xid'],
-            'error_code'           => (string) $raw3DAuthResponseData['errcode'],
-            'error_message'        => (string) $raw3DAuthResponseData['errmsg'],
-            'md_error_message'     => (string) $raw3DAuthResponseData['mderrormessage'],
+            'status_detail'        => isset($this->codes[$procReturnCode]) ? $this->codes[$procReturnCode] : null,
+            'hash'                 => $get('secure3dhash'),
+            'rand'                 => $get('rnd'),
+            'hash_params'          => $get('hashparams'),
+            'hash_params_val'      => $get('hashparamsval'),
+            'masked_number'        => $get('MaskedPan'),
+            'amount'               => $get('txnamount'),
+            'currency'             => $get('txncurrencycode'),
+            'tx_status'            => $get('txnstatus'),
+            'eci'                  => $get('eci'),
+            'cavv'                 => $get('cavv'),
+            'xid'                  => $get('xid'),
+            'error_code'           => $get('errcode'),
+            'error_message'        => $get('errmsg'),
+            'md_error_message'     => $get('mderrormessage'),
             'campaign_url'         => null,
-            //'name'                  => (string) $raw3DAuthResponseData['firmaadi'],
-            'email'                => (string) $raw3DAuthResponseData['customeremailaddress'],
-            'extra'                => $raw3DAuthResponseData['Extra'],
-            'all'                  => $raw3DAuthResponseData,
+            'email'                => $get('customeremailaddress'),
+            'extra'                => $get('Extra'),
+            'all'                  => $raw,
         ];
     }
 
@@ -984,7 +1023,10 @@ class GarantiPos extends AbstractGateway
      */
     protected function prepareRefundOrder(array $order)
     {
-        return $this->prepareCancelOrder($order);
+        $refundOrder = $this->prepareCancelOrder($order);
+        $refundOrder->amount = self::amountFormat($order['amount']);
+
+        return $refundOrder;
     }
 
     /**

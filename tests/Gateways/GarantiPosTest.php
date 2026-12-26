@@ -82,6 +82,10 @@ class GarantiPosTest extends TestCase
         $this->assertEquals(100000, GarantiPos::amountFormat(1000));
         $this->assertEquals(100000, GarantiPos::amountFormat(1000.00));
         $this->assertEquals(100001, GarantiPos::amountFormat(1000.01));
+        // these lose 1 kurus when the float result is truncated instead of rounded
+        $this->assertSame(1999, GarantiPos::amountFormat(19.99));
+        $this->assertSame(115, GarantiPos::amountFormat('1.15'));
+        $this->assertSame(820, GarantiPos::amountFormat(8.2));
     }
 
     public function testGet3DFormWithCardData()
@@ -316,7 +320,88 @@ class GarantiPosTest extends TestCase
 
         $expectedData = $this->getSampleRefundXMLData($pos->getOrder(), $pos->getAccount());
         $this->assertEquals($expectedData, $actualData);
-        //$this->assertEquals([], $actualData['Transaction']);
+        $this->assertEquals(1001, $actualData['Transaction']['Amount']);
+    }
+
+    public function testMake3DPayPaymentApproved()
+    {
+        $pos = $this->make3DPayPayment($this->get3DPayResponse());
+
+        $this->assertTrue($pos->isSuccess());
+        $this->assertSame('order222', $pos->getResponse()->order_id);
+        $this->assertSame('304919', $pos->getResponse()->auth_code);
+        $this->assertSame('Full 3D Secure', $pos->getResponse()->transaction_security);
+    }
+
+    /**
+     * @dataProvider declined3DPayResponseProvider
+     *
+     * @param array $changes
+     * @param bool  $sign whether response is signed with the store key after the changes
+     */
+    public function testMake3DPayPaymentDeclined(array $changes, bool $sign)
+    {
+        $pos = $this->make3DPayPayment($this->get3DPayResponse($changes, $sign));
+
+        $this->assertFalse($pos->isSuccess());
+        $this->assertSame('declined', $pos->getResponse()->status);
+    }
+
+    public function declined3DPayResponseProvider(): array
+    {
+        return [
+            'bank declined'            => [['procreturncode' => '51', 'response' => 'Declined'], true],
+            '3D failed'                => [['mdstatus' => '0'], true],
+            'response of other order'  => [['oid' => 'order111'], true],
+            'result not signed'        => [['hashparams' => 'clientid:oid:rnd:'], true],
+            'modified after signing'   => [['authcode' => '000000'], false],
+            'hash missing'             => [['hash' => null], false],
+            'hashparams missing'       => [['hashparams' => null], false],
+        ];
+    }
+
+    private function make3DPayPayment(array $response): GarantiPos
+    {
+        $account = AccountFactory::createGarantiPosAccount('garanti', '7000679', 'PROVAUT', '123qweASD/', '30691298', '3d_pay', '12345678');
+        /** @var GarantiPos $pos */
+        $pos = PosFactory::createPosGateway($account);
+        $pos->prepare($this->order, AbstractGateway::TX_PAY);
+
+        $post = $_POST;
+        $_POST = $response;
+        try {
+            $pos->payment();
+        } finally {
+            $_POST = $post;
+        }
+
+        return $pos;
+    }
+
+    private function get3DPayResponse(array $changes = [], bool $sign = true): array
+    {
+        $response = [
+            'clientid'       => '30691298',
+            'oid'            => 'order222',
+            'authcode'       => '304919',
+            'procreturncode' => '00',
+            'response'       => 'Approved',
+            'mdstatus'       => '1',
+            'cavv'           => 'jCm0m+u/0hUfAREHBAMBcfN+pSo=',
+            'eci'            => '02',
+            'md'             => 'aW5kZXg6MDI=',
+            'rnd'            => 'EbVNPzdHhJ3bsSuDZR7k',
+            'hashparams'     => 'clientid:oid:authcode:procreturncode:response:mdstatus:cavv:eci:md:rnd:',
+        ];
+        $signed = $sign ? array_merge($response, $changes) : $response;
+
+        $value = '';
+        foreach (array_filter(explode(':', $signed['hashparams'])) as $param) {
+            $value .= $signed[$param];
+        }
+        $signed['hash'] = base64_encode(sha1($value.'12345678', true));
+
+        return array_merge($signed, $changes);
     }
 
     /**
@@ -574,7 +659,7 @@ class GarantiPosTest extends TestCase
             'Terminal'    => [
                 'ProvUserID' => $account->getRefundUsername(),
                 'UserID'     => $account->getRefundUsername(),
-                'HashData'   => '8DD74209DEEB7D333105E1C69998A827419A3B04',
+                'HashData'   => '4244F5DCF6D30F42ABE36C6A43D3E2B133F5D550',
                 'ID'         => $account->getTerminalId(),
                 'MerchantID' => $account->getClientId(),
             ],
