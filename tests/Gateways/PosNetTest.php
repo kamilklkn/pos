@@ -89,6 +89,10 @@ class PosNetTest extends TestCase
         $this->assertEquals(100000, PosNet::amountFormat(1000));
         $this->assertEquals(100000, PosNet::amountFormat(1000.00));
         $this->assertEquals(100001, PosNet::amountFormat(1000.01));
+        // these lose 1 kurus when the float result is truncated instead of rounded
+        $this->assertSame(1999, PosNet::amountFormat(19.99));
+        $this->assertSame(115, PosNet::amountFormat('1.15'));
+        $this->assertSame(820, PosNet::amountFormat(8.2));
     }
 
     public function testVerifyResponseMAC()

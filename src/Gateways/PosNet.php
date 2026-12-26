@@ -377,7 +377,7 @@ class PosNet extends AbstractGateway
      */
     public static function amountFormat($amount): int
     {
-        return round($amount, 2) * 100;
+        return (int) round(round($amount, 2) * 100);
     }
 
     /**
